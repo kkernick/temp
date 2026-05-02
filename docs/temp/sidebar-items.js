@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Error"],"struct":["Builder","Directory","File","Temp"],"trait":["BuilderCreate","Object"]};
