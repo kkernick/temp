@@ -202,7 +202,7 @@ impl Temp {
             && let Some(name) = link.file_name()
         {
             #[cfg(feature = "user")]
-            user::run_as!(mode, { symlink(self.object.full(), link) })??;
+            user::run_as!(mode, { symlink(self.object.full(), link) })?;
 
             #[cfg(not(feature = "user"))]
             symlink(self.object.full(), &link)?;
@@ -228,7 +228,15 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let mode = self.mode;
         if let Err(e) = user::run_as!(mode, { self.object.remove() }) {
-            log::error!("Failed to remove temporary file: {e}");
+            match e {
+                Error::Io(io) if io.kind() == io::ErrorKind::NotFound => {}
+                e => {
+                    log::error!(
+                        "Failed to remove temporary file {}: {e}",
+                        self.full().display()
+                    );
+                }
+            }
         }
     }
 
@@ -236,7 +244,15 @@ impl Drop for Temp {
     fn drop(&mut self) {
         log::trace!("Dropping temporary file: {}", self.full().display());
         if let Err(e) = self.object.remove() {
-            log::error!("Failed to remove temporary file: {e}");
+            match e {
+                Error::Io(io) if io.kind() == io::ErrorKind::NotFound => {}
+                e => {
+                    log::error!(
+                        "Failed to remove temporary file {}: {e}",
+                        self.full().display()
+                    );
+                }
+            }
         }
     }
 }
@@ -350,7 +366,7 @@ impl Builder {
 
         if self.make {
             #[cfg(feature = "user")]
-            user::run_as!(mode, object.create())??;
+            user::run_as!(mode, object.create())?;
 
             #[cfg(not(feature = "user"))]
             object.create()?;

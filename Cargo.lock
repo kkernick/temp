@@ -21,14 +21,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
-name = "common"
-version = "0.1.0"
-source = "git+https://github.com/kkernick/common#095f37725373ba829bb3b012d5eee14f9b83b367"
-dependencies = [
- "parking_lot",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -179,10 +171,10 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 [[package]]
 name = "user"
 version = "0.1.0"
-source = "git+https://github.com/kkernick/user#28ea0953e968c3c82d4b610a5466dbda22cd12ed"
+source = "git+https://github.com/kkernick/user#b105b9ef01f100375392961d6e278da2d41cc5df"
 dependencies = [
- "common",
  "nix",
+ "parking_lot",
 ]
 
 [[package]]
