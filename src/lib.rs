@@ -3,7 +3,8 @@
 use std::{
     env::temp_dir,
     fmt::Write,
-    fs, io,
+    fs,
+    io::{self, ErrorKind},
     iter::repeat_with,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
@@ -74,8 +75,10 @@ pub struct File {
 }
 impl Object for File {
     fn create(&self) -> Result<(), Error> {
-        if !self.parent.exists() {
-            fs::create_dir_all(&self.parent)?;
+        if let Err(e) = fs::create_dir(&self.parent)
+            && e.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
         }
         fs::File::create_new(self.parent.join(&self.name)).map(|_| ())?;
         Ok(())
