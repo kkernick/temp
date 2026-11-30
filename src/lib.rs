@@ -245,7 +245,6 @@ impl Drop for Temp {
 
     #[cfg(not(feature = "user"))]
     fn drop(&mut self) {
-        log::trace!("Dropping temporary file: {}", self.full().display());
         if let Err(e) = self.object.remove() {
             match e {
                 Error::Io(io) if io.kind() == io::ErrorKind::NotFound => {}
