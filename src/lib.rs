@@ -21,19 +21,27 @@ pub enum Error {
 }
 
 /// Generate a unique object in the provided directory.
-fn unique(dir: &Path) -> String {
+///
+/// # Errors
+///
+/// Returns an error if a unique name could not be generated
+fn unique(dir: &Path) -> Result<String, Error> {
     let mut rng = fastrand::Rng::new();
-    loop {
+    for _ in 0..100 {
         let mut instance = String::with_capacity(16);
         repeat_with(|| rng.u8(..))
             .take(8)
-            .map(|byte| format!("{byte:02x?}"))
+            .map(|byte| format!("{byte:02x}"))
             .for_each(|byte| instance.push_str(&byte));
 
         if !dir.join(&instance).exists() {
-            break instance;
+            return Ok(instance);
         }
     }
+
+    Err(Error::Io(io::Error::other(
+        "Failed to generate unique name".to_owned(),
+    )))
 }
 
 /// An object is something that exists in the filesystem.
@@ -205,10 +213,26 @@ impl Temp {
             && let Some(name) = link.file_name()
         {
             #[cfg(feature = "user")]
-            user::run_as!(mode, { symlink(self.object.full(), link) })?;
+            let link_result = user::run_as!(mode, {
+                let _ = fs::remove_file(link);
+                match symlink(self.object.full(), link) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+                    Err(e) => Err(Error::Io(e)),
+                }
+            });
 
             #[cfg(not(feature = "user"))]
-            symlink(self.object.full(), &link)?;
+            let link_result: Result<(), Error> = {
+                let _ = fs::remove_file(link);
+                match symlink(self.object.full(), link) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+                    Err(e) => Err(e.into()),
+                }
+            };
+
+            link_result?;
 
             self.associated.push(Self {
                 object: Box::new(File {
@@ -355,7 +379,10 @@ impl Builder {
     /// `Error::User`: If we could not change user.
     pub fn create<T: BuilderCreate + Object + Send + Sync + 'static>(self) -> Result<Temp, Error> {
         let parent = self.path.unwrap_or_else(temp_dir);
-        let mut name = self.name.unwrap_or_else(|| unique(&parent));
+        let mut name = match self.name {
+            Some(n) => n,
+            None => unique(&parent)?,
+        };
 
         #[cfg(feature = "user")]
         let mode = self.mode.unwrap_or(user::current()?);
@@ -380,5 +407,108 @@ impl Builder {
             #[cfg(feature = "user")]
             mode,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    #[test]
+    fn test_unique() -> Result<()> {
+        let dir = temp_dir();
+        let name = unique(&dir)?;
+        assert_eq!(name.len(), 16, "expected 8 bytes rendered as hex");
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
+        Ok(())
+    }
+
+    #[test]
+    fn test_rand() -> Result<()> {
+        let dir = temp_dir();
+        let a = unique(&dir)?;
+        let b = unique(&dir)?;
+        assert_ne!(a, b);
+        Ok(())
+    }
+
+    #[test]
+    fn test_removal() -> Result<()> {
+        let dir = temp_dir().join("temp_test_file");
+        fs::create_dir_all(&dir)?;
+
+        let temp = {
+            let t = Builder::new().within(&dir).create::<File>()?;
+            assert!(t.full().exists());
+            t
+        };
+        let path = temp.full();
+        drop(temp);
+        assert!(!path.exists());
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_removal_dir() -> Result<()> {
+        let dir = temp_dir().join("temp_test_dir");
+        fs::create_dir_all(&dir)?;
+
+        let temp = {
+            let t = Builder::new().within(&dir).create::<Directory>()?;
+            assert!(t.full().is_dir());
+            t
+        };
+        let path = temp.full();
+        drop(temp);
+        assert!(!path.exists());
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_extension() -> Result<()> {
+        let dir = temp_dir().join("temp_test_ext");
+        fs::create_dir_all(&dir)?;
+
+        let temp = Builder::new()
+            .within(&dir)
+            .extension("txt")
+            .create::<File>()?;
+        assert!(temp.full().exists());
+        assert!(
+            Path::new(temp.name())
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("txt")),
+            "name should end with .txt"
+        );
+        assert_eq!(temp.name().len(), 16 + ".txt".len());
+
+        drop(temp);
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_associated() -> Result<()> {
+        let dir = temp_dir().join("temp_test_assoc");
+        fs::create_dir_all(&dir)?;
+
+        let mut main = Builder::new().within(&dir).create::<File>()?;
+        let assoc = Builder::new().within(&dir).create::<File>()?;
+        let assoc_path = assoc.full();
+        main.associate(assoc);
+
+        let main_path = main.full();
+        drop(main);
+
+        assert!(!main_path.exists());
+        assert!(!assoc_path.exists());
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 }

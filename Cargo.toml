@@ -41,3 +41,6 @@ needless_continue = {level = "allow", priority = 1}
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+anyhow = "1.0.105"
