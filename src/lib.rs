@@ -1,12 +1,13 @@
 #![doc = include_str!("../README.md")]
 
 use std::{
+    cell::RefCell,
     env::temp_dir,
     fmt::Write,
     fs,
-    io::{self, ErrorKind},
+    io::{self, Read},
     iter::repeat_with,
-    os::unix::fs::symlink,
+    os::unix::fs::{OpenOptionsExt, symlink},
     path::{Path, PathBuf},
 };
 
@@ -20,28 +21,42 @@ pub enum Error {
     User(#[from] user::Error),
 }
 
+thread_local! {
+    /// Per-thread RNG for generating unique names seeded from the OS.
+    static RNG: RefCell<fastrand::Rng> = RefCell::new({
+        let mut rng = fastrand::Rng::new();
+        let mut seed = [0u8; 8];
+        if let Ok(mut file) = fs::File::open("/dev/urandom") && file.read_exact(&mut seed).is_ok() {
+            rng.seed(u64::from_ne_bytes(seed));
+        }
+        rng
+    });
+}
+
 /// Generate a unique object in the provided directory.
 ///
 /// # Errors
 ///
 /// Returns an error if a unique name could not be generated
 fn unique(dir: &Path) -> Result<String, Error> {
-    let mut rng = fastrand::Rng::new();
-    for _ in 0..100 {
-        let mut instance = String::with_capacity(16);
-        repeat_with(|| rng.u8(..))
-            .take(8)
-            .map(|byte| format!("{byte:02x}"))
-            .for_each(|byte| instance.push_str(&byte));
+    RNG.with(|rng| {
+        let mut rng = rng.borrow_mut();
+        for _ in 0..100 {
+            let mut instance = String::with_capacity(16);
+            repeat_with(|| rng.u8(..))
+                .take(8)
+                .map(|byte| format!("{byte:02x}"))
+                .for_each(|byte| instance.push_str(&byte));
 
-        if !dir.join(&instance).exists() {
-            return Ok(instance);
+            if !dir.join(&instance).exists() {
+                return Ok(instance);
+            }
         }
-    }
 
-    Err(Error::Io(io::Error::other(
-        "Failed to generate unique name".to_owned(),
-    )))
+        Err(Error::Io(io::Error::other(
+            "Failed to generate unique name".to_owned(),
+        )))
+    })
 }
 
 /// An object is something that exists in the filesystem.
@@ -83,12 +98,12 @@ pub struct File {
 }
 impl Object for File {
     fn create(&self) -> Result<(), Error> {
-        if let Err(e) = fs::create_dir(&self.parent)
-            && e.kind() != ErrorKind::AlreadyExists
-        {
-            return Err(e.into());
-        }
-        fs::File::create_new(self.parent.join(&self.name)).map(|_| ())?;
+        fs::create_dir_all(&self.parent)?;
+
+        // Create the file exclusively, with owner-only permissions
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true).mode(0o600);
+        opts.open(self.full()).map(|_| ())?;
         Ok(())
     }
     fn remove(&self) -> Result<(), Error> {
@@ -124,7 +139,10 @@ pub struct Directory {
 }
 impl Object for Directory {
     fn create(&self) -> Result<(), Error> {
-        fs::create_dir_all(self.path.join(&self.name))?;
+        // Ensure the parent exists, then create the directory itself
+        // exclusively
+        fs::create_dir_all(&self.path)?;
+        fs::create_dir(self.full())?;
         Ok(())
     }
 
@@ -215,21 +233,14 @@ impl Temp {
             #[cfg(feature = "user")]
             let link_result = user::run_as!(mode, {
                 let _ = fs::remove_file(link);
-                match symlink(self.object.full(), link) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
-                    Err(e) => Err(Error::Io(e)),
-                }
+
+                symlink(self.object.full(), link).map_err(Error::Io)
             });
 
             #[cfg(not(feature = "user"))]
             let link_result: Result<(), Error> = {
                 let _ = fs::remove_file(link);
-                match symlink(self.object.full(), link) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
-                    Err(e) => Err(e.into()),
-                }
+                symlink(self.object.full(), link).map_err(Error::Io)
             };
 
             link_result?;
