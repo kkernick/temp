@@ -185,7 +185,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "user"
 version = "0.1.0"
-source = "git+https://github.com/kkernick/user#2e7f05e4edf304b834a89c5c45148df67a9615bc"
+source = "git+https://github.com/kkernick/user#a140acb65e24a32558312008f06cc95f5f67f4ab"
 dependencies = [
  "nix",
  "parking_lot",
