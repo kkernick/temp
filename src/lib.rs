@@ -2,14 +2,14 @@
 
 use std::{
     cell::RefCell,
+    env::temp_dir,
     fmt::Write,
     fs,
     io::{self, Read},
     iter::repeat_with,
     os::unix::fs::{OpenOptionsExt, symlink},
+    path::{Path, PathBuf},
 };
-
-use camino::{Utf8Path, Utf8PathBuf};
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -38,7 +38,7 @@ thread_local! {
 /// # Errors
 ///
 /// Returns an error if a unique name could not be generated
-fn unique(dir: &Utf8Path) -> Result<String, Error> {
+fn unique(dir: &Path) -> Result<String, Error> {
     RNG.with(|rng| {
         let mut rng = rng.borrow_mut();
         for _ in 0..100 {
@@ -74,24 +74,24 @@ pub trait Object {
     fn remove(&self) -> Result<(), Error>;
 
     /// Get the parent of the object
-    fn path(&self) -> &Utf8Path;
+    fn path(&self) -> &Path;
 
     /// Get the name of the object.
     fn name(&self) -> &str;
 
     /// Get the full path of the object, IE path + name
-    fn full(&self) -> Utf8PathBuf;
+    fn full(&self) -> PathBuf;
 }
 
 /// A trait for Objects that can be created in the `temp::Builder`
 pub trait BuilderCreate {
-    fn new(path: impl Into<Utf8PathBuf>, name: String) -> Self;
+    fn new(path: PathBuf, name: String) -> Self;
 }
 
 /// A temporary file.
 pub struct File {
     /// The path the file is located in.
-    parent: Utf8PathBuf,
+    parent: PathBuf,
 
     /// The name of the file
     name: String,
@@ -111,7 +111,7 @@ impl Object for File {
         Ok(())
     }
 
-    fn path(&self) -> &Utf8Path {
+    fn path(&self) -> &Path {
         &self.parent
     }
 
@@ -119,23 +119,20 @@ impl Object for File {
         &self.name
     }
 
-    fn full(&self) -> Utf8PathBuf {
+    fn full(&self) -> PathBuf {
         self.parent.join(&self.name)
     }
 }
 impl BuilderCreate for File {
-    fn new(path: impl Into<Utf8PathBuf>, name: String) -> Self {
-        Self {
-            parent: path.into(),
-            name,
-        }
+    fn new(path: PathBuf, name: String) -> Self {
+        Self { parent: path, name }
     }
 }
 
 /// A temporary directory
 pub struct Directory {
     /// The path the directory in is.
-    path: Utf8PathBuf,
+    path: PathBuf,
 
     /// The name of the directory
     name: String,
@@ -154,7 +151,7 @@ impl Object for Directory {
         Ok(())
     }
 
-    fn path(&self) -> &Utf8Path {
+    fn path(&self) -> &Path {
         &self.path
     }
 
@@ -162,16 +159,13 @@ impl Object for Directory {
         &self.name
     }
 
-    fn full(&self) -> Utf8PathBuf {
+    fn full(&self) -> PathBuf {
         self.path.join(&self.name)
     }
 }
 impl BuilderCreate for Directory {
-    fn new(path: impl Into<Utf8PathBuf>, name: String) -> Self {
-        Self {
-            path: path.into(),
-            name,
-        }
+    fn new(path: PathBuf, name: String) -> Self {
+        Self { path, name }
     }
 }
 
@@ -211,13 +205,13 @@ impl Temp {
 
     /// Get the path the Temporary Object is located within.
     #[must_use]
-    pub fn path(&self) -> &Utf8Path {
+    pub fn path(&self) -> &Path {
         self.object.path()
     }
 
     /// The full path to the object, including its name.
     #[must_use]
-    pub fn full(&self) -> Utf8PathBuf {
+    pub fn full(&self) -> PathBuf {
         self.object.full()
     }
 
@@ -229,7 +223,7 @@ impl Temp {
     /// `Error::User`: If we could not change user.
     pub fn link(
         &mut self,
-        link: &Utf8Path,
+        link: &Path,
 
         #[cfg(feature = "user")] mode: user::Mode,
     ) -> Result<(), Error> {
@@ -254,7 +248,7 @@ impl Temp {
             self.associated.push(Self {
                 object: Box::new(File {
                     parent: parent.to_path_buf(),
-                    name: name.into(),
+                    name: name.to_string_lossy().into_owned(),
                 }),
                 associated: Vec::new(),
 
@@ -275,7 +269,10 @@ impl Drop for Temp {
             match e {
                 Error::Io(io) if io.kind() == io::ErrorKind::NotFound => {}
                 e => {
-                    log::error!("Failed to remove temporary file {}: {e}", self.full());
+                    log::error!(
+                        "Failed to remove temporary file {}: {e}",
+                        self.full().display()
+                    );
                 }
             }
         }
@@ -287,7 +284,10 @@ impl Drop for Temp {
             match e {
                 Error::Io(io) if io.kind() == io::ErrorKind::NotFound => {}
                 e => {
-                    log::error!("Failed to remove temporary file {}: {e}", self.full());
+                    log::error!(
+                        "Failed to remove temporary file {}: {e}",
+                        self.full().display()
+                    );
                 }
             }
         }
@@ -313,7 +313,7 @@ pub struct Builder {
     name: Option<String>,
 
     /// The path to the object
-    path: Option<Utf8PathBuf>,
+    path: Option<PathBuf>,
 
     /// The file extension
     extension: Option<String>,
@@ -346,7 +346,7 @@ impl Builder {
     /// The directory the Temporary Object should reside in.
     /// If not set, defaults to /tmp.
     #[must_use]
-    pub fn within(mut self, path: impl Into<Utf8PathBuf>) -> Self {
+    pub fn within(mut self, path: impl Into<PathBuf>) -> Self {
         self.path = Some(path.into());
         self
     }
@@ -389,7 +389,7 @@ impl Builder {
     /// `Error::Io`: If the object could not be created.
     /// `Error::User`: If we could not change user.
     pub fn create<T: BuilderCreate + Object + Send + Sync + 'static>(self) -> Result<Temp, Error> {
-        let parent = self.path.unwrap_or_else(|| Utf8PathBuf::from("/tmp"));
+        let parent = self.path.unwrap_or_else(temp_dir);
         let mut name = match self.name {
             Some(n) => n,
             None => unique(&parent)?,
@@ -427,8 +427,26 @@ mod tests {
     use anyhow::Result;
 
     #[test]
+    fn test_unique() -> Result<()> {
+        let dir = temp_dir();
+        let name = unique(&dir)?;
+        assert_eq!(name.len(), 16, "expected 8 bytes rendered as hex");
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
+        Ok(())
+    }
+
+    #[test]
+    fn test_rand() -> Result<()> {
+        let dir = temp_dir();
+        let a = unique(&dir)?;
+        let b = unique(&dir)?;
+        assert_ne!(a, b);
+        Ok(())
+    }
+
+    #[test]
     fn test_removal() -> Result<()> {
-        let dir = Utf8Path::new("/tmp").join("temp_test_file");
+        let dir = temp_dir().join("temp_test_file");
         fs::create_dir_all(&dir)?;
 
         let temp = {
@@ -446,7 +464,7 @@ mod tests {
 
     #[test]
     fn test_removal_dir() -> Result<()> {
-        let dir = Utf8Path::new("/tmp").join("temp_test_dir");
+        let dir = temp_dir().join("temp_test_dir");
         fs::create_dir_all(&dir)?;
 
         let temp = {
@@ -464,7 +482,7 @@ mod tests {
 
     #[test]
     fn test_extension() -> Result<()> {
-        let dir = Utf8Path::new("/tmp").join("temp_test_ext");
+        let dir = temp_dir().join("temp_test_ext");
         fs::create_dir_all(&dir)?;
 
         let temp = Builder::new()
@@ -473,7 +491,7 @@ mod tests {
             .create::<File>()?;
         assert!(temp.full().exists());
         assert!(
-            Utf8Path::new(temp.name())
+            Path::new(temp.name())
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("txt")),
             "name should end with .txt"
@@ -487,7 +505,7 @@ mod tests {
 
     #[test]
     fn test_associated() -> Result<()> {
-        let dir = Utf8Path::new("/tmp").join("temp_test_assoc");
+        let dir = temp_dir().join("temp_test_assoc");
         fs::create_dir_all(&dir)?;
 
         let mut main = Builder::new().within(&dir).create::<File>()?;
